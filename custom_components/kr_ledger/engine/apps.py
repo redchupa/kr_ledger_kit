@@ -29,32 +29,57 @@ def _balance(body: str) -> int | None:
 
 # ---------------------------------------------------------------- 카카오뱅크
 _KAKAO_TITLE_RE = re.compile(r"^(입금|출금)(취소)?\s*([\d,]+)\s*원$")
+# title "오늘은 정기이자 받는 날!" / body "입출금통장(0000)에 147원이 입금되었어요."
+_KAKAO_SENTENCE_RE = re.compile(r"^(.+?)(?:에|에서)\s*([\d,]+)\s*원이\s*(입금|출금)되었어요")
 
 
 def parse_kakaobank(raw: RawNotification) -> ParsedTransaction | None:
     """title: ``출금 200,000원`` / body: ``내통장(0000) → 상대방\\n잔액 136,088원``"""
-    m = _KAKAO_TITLE_RE.match(clean(raw.clean_title))
-    if not m:
-        return None
-    direction = Direction.IN if m.group(1) == "입금" else Direction.OUT
-    arrow = _arrow(raw.body)
-    account = counterparty = None
-    if arrow:
-        src, dst = arrow
-        account, counterparty = (dst, src) if direction is Direction.IN else (src, dst)
-    return ParsedTransaction(
-        direction=direction,
-        amount=parse_decimal(m.group(3)),  # type: ignore[arg-type]
-        occurred_at=raw.post_time,
-        method=Method.BANK,
-        source_kind=SourceKind.BANK_APP,
-        parser="app.kakaobank",
-        issuer="카카오뱅크",
-        merchant=counterparty,
-        account_label=f"카카오뱅크 {account}" if account else "카카오뱅크",
-        is_cancel=bool(m.group(2)),
-        balance=_balance(raw.body),
-    )
+    title = clean(raw.clean_title)
+    m = _KAKAO_TITLE_RE.match(title)
+    if m:
+        direction = Direction.IN if m.group(1) == "입금" else Direction.OUT
+        arrow = _arrow(raw.body)
+        account = counterparty = None
+        if arrow:
+            src, dst = arrow
+            account, counterparty = (dst, src) if direction is Direction.IN else (src, dst)
+        return ParsedTransaction(
+            direction=direction,
+            amount=parse_decimal(m.group(3)),  # type: ignore[arg-type]
+            occurred_at=raw.post_time,
+            method=Method.BANK,
+            source_kind=SourceKind.BANK_APP,
+            parser="app.kakaobank",
+            issuer="카카오뱅크",
+            merchant=counterparty,
+            account_label=f"카카오뱅크 {account}" if account else "카카오뱅크",
+            is_cancel=bool(m.group(2)),
+            balance=_balance(raw.body),
+        )
+    body = clean(raw.body)
+    if sm := _KAKAO_SENTENCE_RE.match(body.splitlines()[0] if body else ""):
+        account = sm.group(1).strip()
+        direction = Direction.IN if sm.group(3) == "입금" else Direction.OUT
+        if "정기이자" in title:
+            merchant: str | None = "정기이자"
+        elif "이자" in title:
+            merchant = "이자"
+        else:
+            merchant = title or None
+        return ParsedTransaction(
+            direction=direction,
+            amount=parse_decimal(sm.group(2)),  # type: ignore[arg-type]
+            occurred_at=raw.post_time,
+            method=Method.BANK,
+            source_kind=SourceKind.BANK_APP,
+            parser="app.kakaobank",
+            issuer="카카오뱅크",
+            merchant=merchant,
+            account_label=f"카카오뱅크 {account}" if account else "카카오뱅크",
+            balance=_balance(raw.body),
+        )
+    return None
 
 
 # ---------------------------------------------------------------- 토스 / 토스뱅크

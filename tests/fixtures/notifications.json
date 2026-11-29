@@ -1015,5 +1015,37 @@
       "amount": "74540",
       "category": "보험"
     }
+  },
+  {
+    "id": "kakaobank_app_regular_interest",
+    "package": "com.kakaobank.channel",
+    "title": "오늘은 정기이자 받는 날!",
+    "body": "입출금통장(0000)에 147원이 입금되었어요.",
+    "post_time": "2026-11-28T11:55:09+09:00",
+    "expect": {
+      "status": "transaction",
+      "parser": "app.kakaobank",
+      "direction": "in",
+      "amount": "147",
+      "merchant": "정기이자",
+      "account_label": "카카오뱅크 입출금통장(0000)",
+      "kind": "income",
+      "category": "수입"
+    }
+  },
+  {
+    "id": "kakao_alimtalk_lotte_capital_loan_due",
+    "package": "com.kakao.talk",
+    "title": "롯데캐피탈",
+    "body": "[롯데Cap 결제일안내]\n\n홍*동님 12월 1일(화) 5회차 자동이체 출금일 입니다.\n\n■상품명 : 직장인 엘론\n■대출번호 : 000000000000\n■금액 : 117,375원\n■자동이체은행 : 토스뱅크\n\n<안내사항>\n1. 대출금 상환은 자동이체계좌 또는 입금전용계좌(KEB하나은행 0000000000000 예금주: 롯데 본인명)로만 가능합니다.",
+    "post_time": "2026-11-26T14:37:22+09:00",
+    "expect": {
+      "status": "schedule",
+      "parser": "schedule.loan",
+      "issuer": "롯데캐피탈",
+      "title": "직장인 엘론 납입",
+      "amount": "117375",
+      "due_date": "2026-12-01"
+    }
   }
 ]

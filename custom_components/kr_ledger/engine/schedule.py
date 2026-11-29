@@ -11,6 +11,7 @@ from .normalize import clean, infer_future_date, parse_decimal
 KEYWORDS_RE = re.compile(
     r"결제금액|출금예정|카드대금|결제예정|납입예정|납입 예정|납입일|청구금액|이용대금|나가는 날"
     r"|납부하실\s*금액|납부\s*금액|인출\s*예정|납부\s*기한|요금\s*안내|납입\s*기일"
+    r"|결제일\s*안내|출금일"
 )
 
 _ISSUER_RE = re.compile(r"\[([^\]]*(?:카드|은행|뱅크|법인))\]")
@@ -28,8 +29,10 @@ _LABELED_AMOUNT_RE = re.compile(r"(?:결제금액|결제예정금액|청구금�
 # 대출: 납입일은 2026.11.23 ... 납입예정금액 : 1,725,651원
 _LOAN_DATE_RE = re.compile(r"납입일[은는]?\s*[:：]?\s*(\d{4})[.\-/](\d{1,2})[.\-/](\d{1,2})")
 # 케이뱅크 알림톡: "대출금7,400,000원 / 납입액 52,993원 / 11월21일 출금예정"
-_LOAN_PAYMENT_RE = re.compile(r"납입액\s*[:：]?\s*([\d,]+)\s*원")
-_KO_MD_DUE_RE = re.compile(r"(\d{1,2})월\s*(\d{1,2})일\s*(?:출금|납입)\s*예정")
+# 롯데캐피탈 알림톡: "12월 1일(화) 5회차 자동이체 출금일 입니다. ... ■상품명 : 직장인 엘론 ... ■금액 : 117,375원"
+_LOAN_PAYMENT_RE = re.compile(r"(?:납입액|(?<![가-힣])금액)\s*[:：]?\s*([\d,]+)\s*원")
+_KO_MD_DUE_RE = re.compile(r"(\d{1,2})월\s*(\d{1,2})일(?:\([월화수목금토일]\))?[^\n]*(?:출금|납입)\s*(?:예정|일)")
+_LOAN_PRODUCT_RE = re.compile(r"상품명\s*[:：]\s*([^\n]+)")
 # 케이뱅크 대출실행안내: "대출납입기일 : 매월 13일"
 _LOAN_MONTHLY_RE = re.compile(r"납입\s*기일\s*[:：]?\s*매월\s*(\d{1,2})\s*일")
 _LOAN_AMOUNT_RE = re.compile(r"납입예정금액\s*:?\s*([\d,]+)\s*원|원리금\s*([\d,]+)\s*원")
@@ -115,9 +118,11 @@ def parse_schedule(raw: RawNotification, issuer_hint: str) -> ParsedSchedule | N
         return ParsedSchedule(issuer=issuer, title=f"{name} {what} 납입", parser="schedule.loan", amount=amount, due_date=due)
 
     if "대출" in text and (am := _LOAN_PAYMENT_RE.search(text)) and (dm := _KO_MD_DUE_RE.search(text)):
+        pm = _LOAN_PRODUCT_RE.search(text)
+        sched_title = f"{pm.group(1).strip()} 납입" if pm else "대출 원리금 납입"
         return ParsedSchedule(
             issuer=issuer,
-            title="대출 원리금 납입",
+            title=sched_title,
             parser="schedule.loan",
             amount=parse_decimal(am.group(1)),
             due_date=infer_future_date(int(dm.group(1)), int(dm.group(2)), raw.post_time),
