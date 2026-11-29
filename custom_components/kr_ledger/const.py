@@ -6,7 +6,7 @@ from typing import Final
 
 DOMAIN: Final = "kr_ledger"
 NAME: Final = "KR Ledger"
-VERSION: Final = "0.2.12"
+VERSION: Final = "0.3.0"
 
 CONF_SENSORS: Final = "notification_sensors"
 CONF_OWNERS: Final = "owner_names"
@@ -28,8 +28,10 @@ STATIC_URL: Final = "/kr_ledger_static"
 
 SIGNAL_UPDATED: Final = f"{DOMAIN}_updated"
 EVENT_TRANSACTION: Final = f"{DOMAIN}_transaction"
+EVENT_BUDGET_ALERT: Final = f"{DOMAIN}_budget_alert"
 
 SERVICE_IMPORT_HISTORY: Final = "import_history"
 SERVICE_ADD_TRANSACTION: Final = "add_transaction"
 SERVICE_DELETE_TRANSACTION: Final = "delete_transaction"
 SERVICE_REPROCESS: Final = "reprocess"
+SERVICE_EXPORT_CSV: Final = "export_csv"

@@ -54,3 +54,26 @@ delete_transaction:
           mode: box
 
 reprocess:
+
+export_csv:
+  fields:
+    year:
+      selector:
+        number:
+          min: 2020
+          max: 2100
+          mode: box
+    month:
+      selector:
+        number:
+          min: 1
+          max: 12
+          mode: box
+    owner_type:
+      default: all
+      selector:
+        select:
+          options:
+            - all
+            - personal
+            - business

@@ -212,3 +212,72 @@ def test_editing_income_to_transfer_keeps_direction(proc: LedgerProcessor) -> No
     assert row["direction"] == "in"
     day = proc.store.daily_totals(date(2026, 11, 21), date(2026, 11, 21))["2026-11-21"]
     assert day["transfer"] == 0  # an incoming leg is not counted as money moved out
+
+
+def test_bank_account_auto_alias_by_last4_and_toss(proc: LedgerProcessor) -> None:
+    # First notification creates 개인사업자통장(3196); regular interest uses 입출금통장(3196)
+    proc.process(_raw("com.kakaobank.channel", "출금 10,000원", "개인사업자통장(3196) → 가게\n잔액 50,000원", "2026-11-20T10:00:00+09:00"))
+    proc.process(_raw("com.kakaobank.channel", "오늘은 정기이자 받는 날!", "입출금통장(3196)에 10원이 입금되었어요.", "2026-11-28T10:45:19+09:00"))
+    kakao_accs = [a for a in proc.store.list_accounts() if a["issuer"] == "카카오뱅크"]
+    assert len(kakao_accs) == 1
+    assert kakao_accs[0]["label"] == "카카오뱅크 개인사업자통장(3196)"
+    assert kakao_accs[0]["owner_type"] == "business"
+    assert kakao_accs[0]["tx_count"] == 2
+
+    # Toss vs TossBank prefix for the same account
+    proc.process(_raw("viva.republica.toss", "5,000원 입금", "김친구 → 내 토스뱅크 통장", "2026-11-20T11:00:00+09:00", sub="토스뱅크"))
+    proc.process(_raw("viva.republica.toss", "3,000원 출금", "내 토스뱅크 통장 → 카페", "2026-11-20T12:00:00+09:00", sub="토스"))
+    toss_accs = [a for a in proc.store.list_accounts() if "토스" in (a["issuer"] or "")]
+    assert len(toss_accs) == 1
+    assert toss_accs[0]["tx_count"] == 2
+
+
+def test_manual_account_merge_and_alias_persistence(proc: LedgerProcessor) -> None:
+    proc.process(_raw(SMS, "롯데카드", "[Web발신]\n가게\n10,000원 승인\n홍*동 롯데1234\n일시불 11/06 10:00\n누적10,000원", "2026-11-06T10:00:10+09:00"))
+    proc.process(_raw(SMS, "롯데카드", "[Web발신]\n가게\n20,000원 승인\n홍*동 롯데1*3*\n일시불 11/06 11:00\n누적30,000원", "2026-11-06T11:00:10+09:00"))
+    accs = {a["label"]: a["id"] for a in proc.store.list_accounts()}
+    assert proc.store.merge_accounts(accs["롯데1*3*"], accs["롯데1234"])
+    remaining = proc.store.list_accounts()
+    assert len(remaining) == 1
+    assert remaining[0]["label"] == "롯데1234"
+    assert remaining[0]["tx_count"] == 2
+    # Future notification with the merged alias lands on the target account
+    proc.process(_raw(SMS, "롯데카드", "[Web발신]\n가게\n5,000원 승인\n홍*동 롯데1*3*\n일시불 11/06 12:00\n누적35,000원", "2026-11-06T12:00:10+09:00"))
+    assert len(proc.store.list_accounts()) == 1
+    assert proc.store.list_accounts()[0]["tx_count"] == 3
+
+
+def test_owner_type_auto_detect_and_filtering(proc: LedgerProcessor) -> None:
+    proc.process(_raw(SMS, "1577-6200", "[Web발신]\n현대 MY BUSINESS 승인\n홍*동\n50,000원 일시불\n11/09 09:50\n거래처\n누적50,000원", "2026-11-09T09:50:10+09:00"))
+    proc.process(_raw(SMS, "국민카드", "[Web발신]\nKB국민카드3368승인\n홍*동님\n12,000원 일시불\n11/09 12:00\n스타벅스\n누적12,000원", "2026-11-09T12:00:10+09:00"))
+    accs = {a["label"]: a["owner_type"] for a in proc.store.list_accounts()}
+    assert accs["현대 MY BUSINESS"] == "business"
+    assert accs["KB국민카드3368"] == "personal"
+
+    start, end = date(2026, 11, 1), date(2026, 11, 30)
+    assert proc.store.daily_totals(start, end, owner_type="business")["2026-11-09"]["net_expense"] == 50000
+    assert proc.store.daily_totals(start, end, owner_type="personal")["2026-11-09"]["net_expense"] == 12000
+    assert len(proc.store.list_transactions(start, end, owner_type="business")) == 1
+    assert len(proc.store.list_transactions(start, end, owner_type="personal")) == 1
+
+
+def test_schedule_auto_matches_payment_and_manual_toggle(proc: LedgerProcessor) -> None:
+    proc.process(_raw(SMS, "1577-6000", "[Web발신]\n[현대카드] 홍*동님 11/12결제금액 19,100원", "2026-11-05T10:50:00+09:00"))
+    scheds = proc.store.list_schedules(date(2026, 11, 1), date(2026, 11, 30))
+    assert len(scheds) == 1 and scheds[0]["paid_tx_id"] is None
+
+    pay = proc.process(_raw("viva.republica.toss", "요금납부 19,100원 출금", "내 토스뱅크 통장 → 현대카드", "2026-11-12T19:06:55+09:00", sub="토스뱅크"))
+    scheds = proc.store.list_schedules(date(2026, 11, 1), date(2026, 11, 30))
+    assert scheds[0]["paid_tx_id"] == pay.transaction_id
+
+    proc.store.set_schedule_paid(scheds[0]["id"], False)
+    assert proc.store.list_schedules(date(2026, 11, 1), date(2026, 11, 30))[0]["paid_tx_id"] is None
+
+
+def test_budgets_crud(proc: LedgerProcessor) -> None:
+    assert proc.store.list_budgets() == {}
+    proc.store.set_budget("__total__", 2000000)
+    proc.store.set_budget("식비", 500000)
+    assert proc.store.list_budgets() == {"__total__": 2000000, "식비": 500000}
+    proc.store.set_budget("식비", None)
+    assert proc.store.list_budgets() == {"__total__": 2000000}

@@ -31,27 +31,42 @@ def _month_bounds(year: int, month: int) -> tuple[date, date]:
 def async_register(hass: HomeAssistant) -> None:
     for handler in (
         ws_month, ws_transactions, ws_update, ws_delete, ws_add, ws_unparsed, ws_dismiss,
-        ws_accounts, ws_update_account, ws_meta,
+        ws_accounts, ws_update_account, ws_merge_accounts, ws_set_budget, ws_toggle_schedule,
+        ws_reprocess, ws_meta,
     ):  # fmt: skip
         websocket_api.async_register_command(hass, handler)
 
 
-@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/month", vol.Required("year"): int, vol.Required("month"): int})
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/month",
+        vol.Required("year"): int,
+        vol.Required("month"): int,
+        vol.Optional("owner_type", default="all"): vol.In(["all", "personal", "business"]),
+    }
+)
 @websocket_api.async_response
 async def ws_month(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
     store = _entry(hass).runtime_data.store
     start, end = _month_bounds(msg["year"], msg["month"])
+    prev_end = start - timedelta(days=1)
+    prev_start = prev_end.replace(day=1)
+    owner = None if msg.get("owner_type", "all") == "all" else msg["owner_type"]
 
     def _load() -> dict:
+        prev_days = store.daily_totals(prev_start, prev_end, owner_type=owner)
+        prev_expense = int(round(sum(d.get("net_expense", 0) for d in prev_days.values())))
         return {
             "start": start.isoformat(),
             "end": end.isoformat(),
-            "days": store.daily_totals(start, end),
-            "categories": store.category_totals(start, end),
-            "foreign": store.foreign_totals(start, end),
+            "days": store.daily_totals(start, end, owner_type=owner),
+            "categories": store.category_totals(start, end, owner_type=owner),
+            "foreign": store.foreign_totals(start, end, owner_type=owner),
             "schedules": store.list_schedules(start, end + timedelta(days=31)),
-            "transactions": store.list_transactions(start, end),
+            "transactions": store.list_transactions(start, end, owner_type=owner),
             "unparsed": store.count_raw("unparsed"),
+            "prev_expense": prev_expense,
+            "budgets": store.list_budgets(),
         }
 
     connection.send_result(msg["id"], await hass.async_add_executor_job(_load))
@@ -175,6 +190,64 @@ async def ws_update_account(hass: HomeAssistant, connection: websocket_api.Activ
     await hass.async_add_executor_job(lambda: store.update_account(msg["account_id"], **fields))
     async_dispatcher_send(hass, SIGNAL_UPDATED)
     connection.send_result(msg["id"], {"ok": True})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/account/merge",
+        vol.Required("source_id"): int,
+        vol.Required("target_id"): int,
+    }
+)
+@websocket_api.async_response
+async def ws_merge_accounts(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    store = _entry(hass).runtime_data.store
+    ok = await hass.async_add_executor_job(store.merge_accounts, msg["source_id"], msg["target_id"])
+    if not ok:
+        connection.send_error(msg["id"], "invalid_merge", "cannot merge accounts")
+        return
+    async_dispatcher_send(hass, SIGNAL_UPDATED)
+    connection.send_result(msg["id"], {"ok": True})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/budget/set",
+        vol.Required("category"): str,
+        vol.Required("amount"): vol.Any(None, vol.Coerce(int)),
+    }
+)
+@websocket_api.async_response
+async def ws_set_budget(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    store = _entry(hass).runtime_data.store
+    await hass.async_add_executor_job(store.set_budget, msg["category"], msg["amount"])
+    async_dispatcher_send(hass, SIGNAL_UPDATED)
+    connection.send_result(msg["id"], {"ok": True, "budgets": await hass.async_add_executor_job(store.list_budgets)})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): f"{DOMAIN}/schedule/toggle",
+        vol.Required("schedule_id"): int,
+        vol.Required("paid"): bool,
+    }
+)
+@websocket_api.async_response
+async def ws_toggle_schedule(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    store = _entry(hass).runtime_data.store
+    await hass.async_add_executor_job(store.set_schedule_paid, msg["schedule_id"], msg["paid"])
+    async_dispatcher_send(hass, SIGNAL_UPDATED)
+    connection.send_result(msg["id"], {"ok": True})
+
+
+@websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/reprocess"})
+@websocket_api.async_response
+async def ws_reprocess(hass: HomeAssistant, connection: websocket_api.ActiveConnection, msg: dict[str, Any]) -> None:
+    data = _entry(hass).runtime_data
+    async with data.lock:
+        fixed = await hass.async_add_executor_job(data.processor.reprocess_unparsed)
+    async_dispatcher_send(hass, SIGNAL_UPDATED)
+    connection.send_result(msg["id"], {"fixed": fixed})
 
 
 @websocket_api.websocket_command({vol.Required("type"): f"{DOMAIN}/meta"})

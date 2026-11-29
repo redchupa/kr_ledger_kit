@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import asyncio
+import csv
+import io
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
 from pathlib import Path
 
 import voluptuous as vol
@@ -33,11 +35,13 @@ from .const import (
     DEFAULT_DEDUPE_MINUTES,
     DEFAULT_RAW_RETENTION_DAYS,
     DOMAIN,
+    EVENT_BUDGET_ALERT,
     EVENT_TRANSACTION,
     PANEL_COMPONENT,
     PANEL_URL_PATH,
     SERVICE_ADD_TRANSACTION,
     SERVICE_DELETE_TRANSACTION,
+    SERVICE_EXPORT_CSV,
     SERVICE_IMPORT_HISTORY,
     SERVICE_REPROCESS,
     SIGNAL_UPDATED,
@@ -217,9 +221,61 @@ async def _async_process(hass: HomeAssistant, entry: KrLedgerConfigEntry, raws: 
                     "occurred_at": tx["occurred_at"],
                 },
             )
+            if tx.get("kind") == "expense" and tx.get("currency") == "KRW":
+                await _async_check_budget_alerts(hass, entry, tx)
     if changed:
         async_dispatcher_send(hass, SIGNAL_UPDATED)
     return outcomes
+
+
+async def _async_check_budget_alerts(hass: HomeAssistant, entry: KrLedgerConfigEntry, tx: dict) -> None:
+    """Fire ``kr_ledger_budget_alert`` once per month/category when crossing 80% or 100%."""
+    store = entry.runtime_data.store
+
+    def _check() -> list[dict]:
+        budgets = store.list_budgets()
+        if not budgets:
+            return []
+        tx_day = date.fromisoformat(str(tx["date"])[:10])
+        start = tx_day.replace(day=1)
+        end = (start.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+        ym = start.strftime("%Y-%m")
+        alerts: list[dict] = []
+
+        checks: list[tuple[str, float]] = []
+        if "__total__" in budgets:
+            days = store.daily_totals(start, end)
+            checks.append(("__total__", sum(d.get("net_expense", 0) for d in days.values())))
+        cat = tx.get("category") or "미분류"
+        if cat in budgets:
+            cats = {c["category"]: c["total"] for c in store.category_totals(start, end)}
+            checks.append((cat, float(cats.get(cat, 0))))
+
+        for key, spent in checks:
+            limit = budgets[key]
+            if limit <= 0:
+                continue
+            pct = round((spent / limit) * 100, 1)
+            for threshold in (100, 80):
+                if pct >= threshold:
+                    meta_key = f"budget_alert:{ym}:{key}:{threshold}"
+                    if store.get_meta(meta_key) is None:
+                        store.set_meta(meta_key, dt_util.now().isoformat())
+                        alerts.append(
+                            {
+                                "month": ym,
+                                "category": "전체" if key == "__total__" else key,
+                                "budget": limit,
+                                "spent": int(round(spent)),
+                                "percent": pct,
+                                "threshold": threshold,
+                            }
+                        )
+                    break
+        return alerts
+
+    for alert in await hass.async_add_executor_job(_check):
+        hass.bus.async_fire(EVENT_BUDGET_ALERT, alert)
 
 
 async def async_import_history(hass: HomeAssistant, entry: KrLedgerConfigEntry, days: int) -> int:
@@ -293,6 +349,43 @@ def _register_services(hass: HomeAssistant) -> None:
         async_dispatcher_send(hass, SIGNAL_UPDATED)
         return {"fixed": fixed}
 
+    async def _export_csv(call: ServiceCall) -> ServiceResponse:
+        entry = get_entry(hass)
+        now = dt_util.now().date()
+        year = int(call.data.get("year") or now.year)
+        month = int(call.data.get("month") or now.month)
+        owner = call.data.get("owner_type", "all")
+        start = date(year, month, 1)
+        end = (start.replace(day=28) + timedelta(days=4)).replace(day=1) - timedelta(days=1)
+        out_dir = Path(hass.config.path(DB_DIR)) / "exports"
+        out_path = out_dir / f"kr_ledger_{year}-{month:02d}{'' if owner == 'all' else f'_{owner}'}.csv"
+
+        def _write() -> int:
+            rows = entry.runtime_data.store.list_transactions(start, end, owner_type=None if owner == "all" else owner)
+            out_dir.mkdir(parents=True, exist_ok=True)
+            buf = io.StringIO()
+            writer = csv.writer(buf)
+            writer.writerow(["일시", "유형", "금액", "통화", "사용처", "분류", "계좌·카드", "구분", "메모"])
+            for r in rows:
+                writer.writerow(
+                    [
+                        r.get("occurred_at", "")[:16].replace("T", " "),
+                        r.get("kind", ""),
+                        r.get("amount", ""),
+                        r.get("currency", "KRW"),
+                        r.get("merchant") or "",
+                        r.get("category") or "",
+                        r.get("account_name") or r.get("account_label") or r.get("issuer") or "",
+                        r.get("account_owner_type") or "personal",
+                        r.get("memo") or "",
+                    ]
+                )
+            out_path.write_text("\ufeff" + buf.getvalue(), encoding="utf-8")
+            return len(rows)
+
+        count = await hass.async_add_executor_job(_write)
+        return {"path": str(out_path), "rows": count}
+
     hass.services.async_register(
         DOMAIN, SERVICE_IMPORT_HISTORY, _import,
         schema=vol.Schema({vol.Optional("days", default=10): vol.All(vol.Coerce(int), vol.Range(min=1, max=365))}),
@@ -301,3 +394,16 @@ def _register_services(hass: HomeAssistant) -> None:
     hass.services.async_register(DOMAIN, SERVICE_ADD_TRANSACTION, _add, schema=ADD_SCHEMA, supports_response=SupportsResponse.OPTIONAL)
     hass.services.async_register(DOMAIN, SERVICE_DELETE_TRANSACTION, _delete, schema=vol.Schema({vol.Required("id"): vol.Coerce(int)}))
     hass.services.async_register(DOMAIN, SERVICE_REPROCESS, _reprocess, supports_response=SupportsResponse.OPTIONAL)
+    hass.services.async_register(
+        DOMAIN,
+        SERVICE_EXPORT_CSV,
+        _export_csv,
+        schema=vol.Schema(
+            {
+                vol.Optional("year"): vol.All(vol.Coerce(int), vol.Range(min=2020, max=2100)),
+                vol.Optional("month"): vol.All(vol.Coerce(int), vol.Range(min=1, max=12)),
+                vol.Optional("owner_type", default="all"): vol.In(["all", "personal", "business"]),
+            }
+        ),
+        supports_response=SupportsResponse.OPTIONAL,
+    )

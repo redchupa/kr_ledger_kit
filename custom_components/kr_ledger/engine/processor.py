@@ -102,11 +102,11 @@ class LedgerProcessor:
         if dup_id is not None:
             existing = store.get_transaction(dup_id) or {}
             updates = {} if existing.get("edited") else merge_into(existing, existing.get("source_priority", 0), tx)
+            if updates.get("account_label"):
+                updates["account_label"] = store.ensure_account(updates["account_label"], tx.issuer, tx.method.value)
             kinds = set(existing.get("source_kinds", [])) | {tx.source_kind.value}
             raw_ids = [*existing.get("raw_ids", []), raw_id]
             store.update_transaction(dup_id, source_kinds=kinds, raw_ids=raw_ids, **updates)
-            if tx.account_label and "account_label" in updates:
-                store.ensure_account(tx.account_label, tx.issuer, tx.method.value)
             store.update_raw(raw_id, transaction_id=dup_id, reason="merged")
             return Outcome(Status.TRANSACTION, raw_id=raw_id, transaction_id=dup_id, merged=True,
                            transaction=store.get_transaction(dup_id), changed_ids=[dup_id])  # fmt: skip
@@ -115,6 +115,8 @@ class LedgerProcessor:
         if cls.kind in (Kind.EXPENSE, Kind.REFUND) and (learned := store.merchant_category(tx.merchant)):
             cls.category = learned
         account_label = tx.account_label or (tx.issuer if tx.method is Method.PAY else None)
+        if account_label:
+            account_label = store.ensure_account(account_label, tx.issuer, tx.method.value)
         tx_id = store.insert_transaction(
             occurred_at=tx.occurred_at,
             time_known=int(tx.time_known),
@@ -135,8 +137,6 @@ class LedgerProcessor:
             source_kinds=[tx.source_kind.value],
             raw_ids=[raw_id],
         )
-        if account_label:
-            store.ensure_account(account_label, tx.issuer, tx.method.value)
         store.update_raw(raw_id, transaction_id=tx_id)
 
         changed = [tx_id]
@@ -152,6 +152,9 @@ class LedgerProcessor:
                     store.update_transaction(tid, kind=Kind.TRANSFER.value, category="이체")
                 changed.append(partner["id"])
                 row = store.get_transaction(tx_id)
+
+        if row:
+            store.match_schedule_for_transaction(row)
 
         return Outcome(Status.TRANSACTION, raw_id=raw_id, transaction_id=tx_id, new_transaction=True,
                        transaction=row, changed_ids=changed)  # fmt: skip
@@ -179,6 +182,7 @@ class LedgerProcessor:
                 s = result.schedule
                 self.store.insert_schedule(s.issuer, s.title, s.amount, s.due_date, row["id"])
             fixed += 1
+        self.store.match_all_unpaid_schedules()
         return fixed
 
     def edit(self, tx_id: int, fields: dict, learn: bool = True) -> dict | None:

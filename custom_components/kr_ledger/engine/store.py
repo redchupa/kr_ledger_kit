@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import sqlite3
 import threading
 from collections.abc import Iterable
@@ -14,7 +15,10 @@ from typing import Any
 from .ledger import Candidate
 from .models import Direction, SourceKind
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
+
+_BUSINESS_ACCOUNT_RE = re.compile(r"사업자|법인|BUSINESS|사업구매|기업", re.IGNORECASE)
+_LAST4_RE = re.compile(r"(?:\((\d{4})\)|(\d{4}))\s*$")
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT);
@@ -77,6 +81,7 @@ CREATE TABLE IF NOT EXISTS schedules (
     amount TEXT,
     due_date TEXT,
     raw_id INTEGER,
+    paid_tx_id INTEGER,
     created_at TEXT NOT NULL,
     UNIQUE(issuer, title, amount, due_date)
 );
@@ -96,6 +101,18 @@ CREATE TABLE IF NOT EXISTS accounts (
     owner_type TEXT NOT NULL DEFAULT 'personal',
     include INTEGER NOT NULL DEFAULT 1,
     created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS account_aliases (
+    alias TEXT PRIMARY KEY,
+    target_label TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS budgets (
+    category TEXT PRIMARY KEY,
+    amount INTEGER NOT NULL,
+    updated_at TEXT NOT NULL
 );
 """
 
@@ -136,7 +153,13 @@ class LedgerStore:
         conn.row_factory = sqlite3.Row
         conn.execute("PRAGMA journal_mode=WAL")
         conn.executescript(SCHEMA)
-        conn.execute("INSERT OR IGNORE INTO meta(key, value) VALUES ('schema_version', ?)", (str(SCHEMA_VERSION),))
+        cols = {r["name"] for r in conn.execute("PRAGMA table_info(schedules)").fetchall()}
+        if "paid_tx_id" not in cols:
+            conn.execute("ALTER TABLE schedules ADD COLUMN paid_tx_id INTEGER")
+        conn.execute(
+            "INSERT INTO meta(key, value) VALUES ('schema_version', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            (str(SCHEMA_VERSION),),
+        )
         conn.commit()
         self._conn = conn
 
@@ -280,27 +303,34 @@ class LedgerStore:
         )  # fmt: skip
         return _tx_dict(rows[0]) if rows else None
 
-    def list_transactions(self, start: date, end: date, include_deleted: bool = False) -> list[dict]:
+    def list_transactions(
+        self, start: date, end: date, include_deleted: bool = False, owner_type: str | None = None
+    ) -> list[dict]:
         sql = """SELECT t.*, a.name AS account_name, a.include AS account_include, a.owner_type AS account_owner_type
                  FROM transactions t LEFT JOIN accounts a ON a.label = t.account_label
                  WHERE t.date BETWEEN ? AND ?"""
+        params: list[Any] = [start.isoformat(), end.isoformat()]
         if not include_deleted:
             sql += " AND t.deleted = 0"
+        if owner_type in ("personal", "business"):
+            sql += " AND COALESCE(a.owner_type, 'personal') = ?"
+            params.append(owner_type)
         sql += " ORDER BY t.occurred_at DESC, t.id DESC"
-        return [_tx_dict(r) for r in self._query(sql, (start.isoformat(), end.isoformat()))]
+        return [_tx_dict(r) for r in self._query(sql, params)]
 
-    def daily_totals(self, start: date, end: date) -> dict[str, dict[str, float]]:
-        rows = self._query(
-            # A transfer shows up twice (out of one account, into another); count the outgoing leg only.
-            """SELECT t.date AS d, t.kind AS kind,
-                      SUM(CASE WHEN t.kind = 'transfer' AND t.direction = 'in' THEN 0 ELSE CAST(t.amount AS REAL) END) AS total,
-                      COUNT(*) AS n
-               FROM transactions t LEFT JOIN accounts a ON a.label = t.account_label
-               WHERE t.deleted = 0 AND t.currency = 'KRW' AND COALESCE(a.include, 1) = 1
-                 AND t.date BETWEEN ? AND ?
-               GROUP BY t.date, t.kind""",
-            (start.isoformat(), end.isoformat()),
-        )
+    def daily_totals(self, start: date, end: date, owner_type: str | None = None) -> dict[str, dict[str, float]]:
+        sql = """SELECT t.date AS d, t.kind AS kind,
+                        SUM(CASE WHEN t.kind = 'transfer' AND t.direction = 'in' THEN 0 ELSE CAST(t.amount AS REAL) END) AS total,
+                        COUNT(*) AS n
+                 FROM transactions t LEFT JOIN accounts a ON a.label = t.account_label
+                 WHERE t.deleted = 0 AND t.currency = 'KRW' AND COALESCE(a.include, 1) = 1
+                   AND t.date BETWEEN ? AND ?"""
+        params: list[Any] = [start.isoformat(), end.isoformat()]
+        if owner_type in ("personal", "business"):
+            sql += " AND COALESCE(a.owner_type, 'personal') = ?"
+            params.append(owner_type)
+        sql += " GROUP BY t.date, t.kind"
+        rows = self._query(sql, params)
         out: dict[str, dict[str, float]] = {}
         for r in rows:
             day = out.setdefault(r["d"], {"expense": 0, "income": 0, "refund": 0, "transfer": 0, "count": 0})
@@ -310,29 +340,33 @@ class LedgerStore:
             day["net_expense"] = day["expense"] - day["refund"]
         return out
 
-    def category_totals(self, start: date, end: date) -> list[dict]:
-        rows = self._query(
-            """SELECT COALESCE(t.category, '미분류') AS category,
-                      SUM(CASE WHEN t.kind = 'expense' THEN CAST(t.amount AS REAL)
-                               WHEN t.kind = 'refund' THEN -CAST(t.amount AS REAL) ELSE 0 END) AS total,
-                      COUNT(*) AS n
-               FROM transactions t LEFT JOIN accounts a ON a.label = t.account_label
-               WHERE t.deleted = 0 AND t.currency = 'KRW' AND COALESCE(a.include, 1) = 1
-                 AND t.kind IN ('expense', 'refund') AND t.date BETWEEN ? AND ?
-               GROUP BY COALESCE(t.category, '미분류') ORDER BY total DESC""",
-            (start.isoformat(), end.isoformat()),
-        )
-        return [dict(r) for r in rows]
+    def category_totals(self, start: date, end: date, owner_type: str | None = None) -> list[dict]:
+        sql = """SELECT COALESCE(t.category, '미분류') AS category,
+                        SUM(CASE WHEN t.kind = 'expense' THEN CAST(t.amount AS REAL)
+                                 WHEN t.kind = 'refund' THEN -CAST(t.amount AS REAL) ELSE 0 END) AS total,
+                        COUNT(*) AS n
+                 FROM transactions t LEFT JOIN accounts a ON a.label = t.account_label
+                 WHERE t.deleted = 0 AND t.currency = 'KRW' AND COALESCE(a.include, 1) = 1
+                   AND t.kind IN ('expense', 'refund') AND t.date BETWEEN ? AND ?"""
+        params: list[Any] = [start.isoformat(), end.isoformat()]
+        if owner_type in ("personal", "business"):
+            sql += " AND COALESCE(a.owner_type, 'personal') = ?"
+            params.append(owner_type)
+        sql += " GROUP BY COALESCE(t.category, '미분류') ORDER BY total DESC"
+        return [dict(r) for r in self._query(sql, params)]
 
-    def foreign_totals(self, start: date, end: date) -> list[dict]:
-        rows = self._query(
-            """SELECT currency, SUM(CASE WHEN kind='refund' THEN -CAST(amount AS REAL) ELSE CAST(amount AS REAL) END) AS total,
-                      COUNT(*) AS n
-               FROM transactions WHERE deleted = 0 AND currency != 'KRW' AND kind IN ('expense','refund')
-                 AND date BETWEEN ? AND ? GROUP BY currency""",
-            (start.isoformat(), end.isoformat()),
-        )
-        return [dict(r) for r in rows]
+    def foreign_totals(self, start: date, end: date, owner_type: str | None = None) -> list[dict]:
+        sql = """SELECT t.currency, SUM(CASE WHEN t.kind='refund' THEN -CAST(t.amount AS REAL) ELSE CAST(t.amount AS REAL) END) AS total,
+                        COUNT(*) AS n
+                 FROM transactions t LEFT JOIN accounts a ON a.label = t.account_label
+                 WHERE t.deleted = 0 AND t.currency != 'KRW' AND COALESCE(a.include, 1) = 1
+                   AND t.kind IN ('expense','refund') AND t.date BETWEEN ? AND ?"""
+        params: list[Any] = [start.isoformat(), end.isoformat()]
+        if owner_type in ("personal", "business"):
+            sql += " AND COALESCE(a.owner_type, 'personal') = ?"
+            params.append(owner_type)
+        sql += " GROUP BY t.currency"
+        return [dict(r) for r in self._query(sql, params)]
 
     def last_transaction(self) -> dict | None:
         rows = self._query("SELECT * FROM transactions WHERE deleted = 0 ORDER BY occurred_at DESC, id DESC LIMIT 1")
@@ -367,7 +401,10 @@ class LedgerStore:
             "INSERT OR IGNORE INTO schedules (issuer, title, amount, due_date, raw_id, created_at) VALUES (?, ?, ?, ?, ?, ?)",
             (issuer or "", title, _iso(amount) if amount is not None else "", _iso(due) if due else "", raw_id, _now()),
         )
-        return int(cur.lastrowid) if cur.rowcount else None
+        sid = int(cur.lastrowid) if cur.rowcount else None
+        if sid is not None:
+            self.match_transaction_for_schedule(sid)
+        return sid
 
     def list_schedules(self, start: date, end: date) -> list[dict]:
         rows = self._query(
@@ -375,6 +412,98 @@ class LedgerStore:
             (start.isoformat(), end.isoformat()),
         )
         return [dict(r) for r in rows]
+
+    def set_schedule_paid(self, schedule_id: int, paid: bool) -> None:
+        self._exec("UPDATE schedules SET paid_tx_id = ? WHERE id = ?", (-1 if paid else None, schedule_id))
+
+    def match_schedule_for_transaction(self, tx: dict) -> int | None:
+        """Link an unpaid schedule to a matching outgoing KRW transaction."""
+        if tx.get("deleted") or tx.get("direction") != "out" or tx.get("currency") != "KRW":
+            return None
+        if tx.get("kind") not in ("expense", "transfer"):
+            return None
+        try:
+            tx_amt = Decimal(str(tx["amount"]))
+            tx_day = date.fromisoformat(str(tx["date"])[:10])
+        except (ArithmeticError, TypeError, ValueError):
+            return None
+        lo = (tx_day - timedelta(days=7)).isoformat()
+        hi = (tx_day + timedelta(days=7)).isoformat()
+        rows = self._query(
+            "SELECT * FROM schedules WHERE paid_tx_id IS NULL AND amount != '' AND due_date BETWEEN ? AND ? ORDER BY due_date",
+            (lo, hi),
+        )
+        for s in rows:
+            try:
+                if Decimal(s["amount"]) != tx_amt:
+                    continue
+            except (ArithmeticError, ValueError):
+                continue
+            if _schedule_matches_tx(dict(s), tx):
+                self._exec("UPDATE schedules SET paid_tx_id = ? WHERE id = ?", (tx["id"], s["id"]))
+                return int(s["id"])
+        return None
+
+    def match_transaction_for_schedule(self, schedule_id: int) -> int | None:
+        """Link an existing outgoing transaction to a newly inserted unpaid schedule."""
+        rows = self._query("SELECT * FROM schedules WHERE id = ? AND paid_tx_id IS NULL", (schedule_id,))
+        if not rows:
+            return None
+        s = dict(rows[0])
+        if not s.get("amount") or not s.get("due_date"):
+            return None
+        try:
+            s_amt = Decimal(s["amount"])
+            due = date.fromisoformat(s["due_date"])
+        except (ArithmeticError, ValueError):
+            return None
+        lo = (due - timedelta(days=7)).isoformat()
+        hi = (due + timedelta(days=7)).isoformat()
+        txs = self._query(
+            """SELECT * FROM transactions
+               WHERE deleted = 0 AND direction = 'out' AND currency = 'KRW'
+                 AND kind IN ('expense', 'transfer') AND date BETWEEN ? AND ?
+                 AND id NOT IN (SELECT paid_tx_id FROM schedules WHERE paid_tx_id IS NOT NULL AND paid_tx_id > 0)
+               ORDER BY occurred_at""",
+            (lo, hi),
+        )
+        for row in txs:
+            tx = _tx_dict(row)
+            try:
+                if Decimal(str(tx["amount"])) != s_amt:
+                    continue
+            except (ArithmeticError, ValueError):
+                continue
+            if _schedule_matches_tx(s, tx):
+                self._exec("UPDATE schedules SET paid_tx_id = ? WHERE id = ?", (tx["id"], schedule_id))
+                return int(tx["id"])
+        return None
+
+    def match_all_unpaid_schedules(self) -> int:
+        rows = self._query("SELECT id FROM schedules WHERE paid_tx_id IS NULL AND amount != '' AND due_date != ''")
+        matched = 0
+        for r in rows:
+            if self.match_transaction_for_schedule(int(r["id"])) is not None:
+                matched += 1
+        return matched
+
+    # ------------------------------------------------------------ budgets
+    def list_budgets(self) -> dict[str, int]:
+        rows = self._query("SELECT category, amount FROM budgets")
+        return {r["category"]: int(r["amount"]) for r in rows}
+
+    def set_budget(self, category: str, amount: int | None) -> None:
+        cat = category.strip()
+        if not cat:
+            return
+        if amount is None or amount <= 0:
+            self._exec("DELETE FROM budgets WHERE category = ?", (cat,))
+            return
+        self._exec(
+            """INSERT INTO budgets (category, amount, updated_at) VALUES (?, ?, ?)
+               ON CONFLICT(category) DO UPDATE SET amount = excluded.amount, updated_at = excluded.updated_at""",
+            (cat, int(amount), _now()),
+        )
 
     # ------------------------------------------------------------ learned categories
     def merchant_category(self, merchant: str | None) -> str | None:
@@ -408,11 +537,43 @@ class LedgerStore:
         return sorted(r["category"] for r in rows)
 
     # ------------------------------------------------------------ accounts
-    def ensure_account(self, label: str, issuer: str | None, method: str | None) -> None:
+    def resolve_account_label(self, label: str, issuer: str | None = None, method: str | None = None) -> str:
+        """Resolve an incoming account label via saved aliases or unambiguous bank-account matching."""
+        rows = self._query("SELECT target_label FROM account_aliases WHERE alias = ?", (label,))
+        if rows:
+            return str(rows[0]["target_label"])
+        if self._query("SELECT 1 FROM accounts WHERE label = ?", (label,)):
+            return label
+        if method == "bank":
+            issuer_key = _issuer_group(issuer, label)
+            last4 = _extract_last4(label)
+            core = _strip_issuer_prefix(label, issuer)
+            existing = self._query("SELECT label, issuer FROM accounts WHERE method = 'bank'")
+            matches = []
+            for r in existing:
+                if _issuer_group(r["issuer"], r["label"]) != issuer_key:
+                    continue
+                if (last4 and _extract_last4(r["label"]) == last4) or (
+                    not last4 and core and _strip_issuer_prefix(r["label"], r["issuer"]) == core
+                ):
+                    matches.append(r["label"])
+            if len(matches) == 1:
+                target = str(matches[0])
+                self._exec(
+                    "INSERT OR IGNORE INTO account_aliases (alias, target_label, created_at) VALUES (?, ?, ?)",
+                    (label, target, _now()),
+                )
+                return target
+        return label
+
+    def ensure_account(self, label: str, issuer: str | None, method: str | None) -> str:
+        resolved = self.resolve_account_label(label, issuer, method)
+        owner_type = "business" if _BUSINESS_ACCOUNT_RE.search(resolved) else "personal"
         self._exec(
-            "INSERT OR IGNORE INTO accounts (label, name, issuer, method, created_at) VALUES (?, ?, ?, ?, ?)",
-            (label, label, issuer, method, _now()),
+            "INSERT OR IGNORE INTO accounts (label, name, issuer, method, owner_type, created_at) VALUES (?, ?, ?, ?, ?, ?)",
+            (resolved, resolved, issuer, method, owner_type, _now()),
         )
+        return resolved
 
     def list_accounts(self) -> list[dict]:
         rows = self._query(
@@ -428,6 +589,65 @@ class LedgerStore:
             return
         sets = ", ".join(f"{k} = ?" for k in allowed)
         self._exec(f"UPDATE accounts SET {sets} WHERE id = ?", [*allowed.values(), account_id])
+
+    def merge_accounts(self, source_id: int, target_id: int) -> bool:
+        """Merge ``source_id`` into ``target_id``, reassigning transactions and recording an alias."""
+        if source_id == target_id:
+            return False
+        with self._lock:
+            src_rows = self.conn.execute("SELECT * FROM accounts WHERE id = ?", (source_id,)).fetchall()
+            dst_rows = self.conn.execute("SELECT * FROM accounts WHERE id = ?", (target_id,)).fetchall()
+            if not src_rows or not dst_rows:
+                return False
+            src_label = src_rows[0]["label"]
+            dst_label = dst_rows[0]["label"]
+            self.conn.execute("UPDATE transactions SET account_label = ? WHERE account_label = ?", (dst_label, src_label))
+            self.conn.execute("UPDATE account_aliases SET target_label = ? WHERE target_label = ?", (dst_label, src_label))
+            self.conn.execute(
+                """INSERT INTO account_aliases (alias, target_label, created_at) VALUES (?, ?, ?)
+                   ON CONFLICT(alias) DO UPDATE SET target_label = excluded.target_label""",
+                (src_label, dst_label, _now()),
+            )
+            self.conn.execute("DELETE FROM accounts WHERE id = ?", (source_id,))
+            self.conn.commit()
+            return True
+
+
+def _extract_last4(label: str) -> str | None:
+    if m := _LAST4_RE.search(label.strip()):
+        return m.group(1) or m.group(2)
+    return None
+
+
+def _issuer_group(issuer: str | None, label: str) -> str:
+    iss = (issuer or "").strip()
+    if iss in ("토스", "토스뱅크") or "토스뱅크" in label:
+        return "토스뱅크"
+    return iss
+
+
+def _strip_issuer_prefix(label: str, issuer: str | None) -> str:
+    s = label.strip()
+    for prefix in filter(None, (issuer, "토스뱅크", "토스")):
+        if s.startswith(prefix + " "):
+            return s[len(prefix) + 1 :].strip()
+    return s
+
+
+def _schedule_matches_tx(sched: dict, tx: dict) -> bool:
+    haystack = " ".join(
+        str(tx.get(k) or "") for k in ("merchant", "account_label", "issuer", "category", "memo")
+    ).replace(" ", "")
+    issuer = (sched.get("issuer") or "").replace(" ", "")
+    title = (sched.get("title") or "").replace(" ", "")
+    if issuer:
+        # e.g. "롯데법인" -> "롯데", "KB국민카드" -> "KB국민", "현대카드" -> "현대카드"
+        core = re.sub(r"(?:카드|은행|뱅크|법인|캐피탈)$", "", issuer)
+        if issuer in haystack or (len(core) >= 2 and core in haystack):
+            return True
+    if ("대출" in title or "이자" in title) and ("대출" in haystack or "이자" in haystack):
+        return True
+    return "통신" in title and tx.get("category") == "통신"
 
 
 def _tx_dict(row: sqlite3.Row) -> dict:
