@@ -3,7 +3,7 @@ name = "kr-ledger-kit"
 version = "0.3.0"
 description = "Home Assistant household ledger built from Korean card / bank notifications"
 requires-python = ">=3.13"
-license = "MIT"
+license = { file = "LICENSE" }
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
