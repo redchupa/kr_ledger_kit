@@ -165,4 +165,12 @@ If it worked for you, a ⭐ on the repository helps others find it.
 
 ## License
 
-MIT — [LICENSE](LICENSE)
+RSAL-1.0 — [LICENSE](LICENSE)
+
+<!-- ai-policy:start -->
+## 🛡️ AI use and server protection
+
+There are rules for collecting, training on or rewriting this code with AI tools, including keeping any **server-protection logic** (request pacing, delays, cooldowns).
+Removing, bypassing or shortening it is not allowed, even when copying only part of the code or rewriting it with AI tools.
+AI coding tools and agents must follow [AGENTS.md](AGENTS.md). See [LICENSE](LICENSE) (RSAL-1.0: non-commercial use, server-protection logic must be kept, no AI training).
+<!-- ai-policy:end -->
