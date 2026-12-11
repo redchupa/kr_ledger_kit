@@ -647,7 +647,7 @@ KR Ledger가 잘 동작했다면 GitHub 저장소에 **별(Star)** 을 눌러 �
 
 ## 라이선스
 
-RSAL-1.0 — [LICENSE](LICENSE)
+AGPL-3.0 — [LICENSE](LICENSE)
 
 ---
 
@@ -658,5 +658,5 @@ RSAL-1.0 — [LICENSE](LICENSE)
 
 이 저장소의 코드를 AI 도구로 수집·학습·재작성할 때 지켜야 할 규칙이 있습니다. 외부 서비스를 호출하는 부분의 요청 간격·대기·쿨다운 같은 **서버 보호 로직**도 여기에 포함됩니다.
 코드를 일부만 가져가거나 AI 도구로 재작성하더라도 이 로직을 제거·우회·단축하는 것은 허용되지 않습니다.
-AI 코딩 도구와 에이전트는 [AGENTS.md](AGENTS.md)의 규칙을 따라야 합니다. 재사용 조건은 [LICENSE](LICENSE)(RSAL-1.0: 비상업 사용, 서버 보호 로직 유지 의무, AI 학습 금지)를 확인하세요.
+AI 코딩 도구와 에이전트는 [AGENTS.md](AGENTS.md)의 규칙을 따라야 합니다. 재사용 조건은 [LICENSE](LICENSE)(AGPL-3.0: 수정본·서비스 제공 시 전체 소스 공개 의무)를 확인하세요.
 <!-- ai-policy:end -->
