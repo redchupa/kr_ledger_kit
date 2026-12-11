@@ -303,9 +303,7 @@ class LedgerStore:
         )  # fmt: skip
         return _tx_dict(rows[0]) if rows else None
 
-    def list_transactions(
-        self, start: date, end: date, include_deleted: bool = False, owner_type: str | None = None
-    ) -> list[dict]:
+    def list_transactions(self, start: date, end: date, include_deleted: bool = False, owner_type: str | None = None) -> list[dict]:
         sql = """SELECT t.*, a.name AS account_name, a.include AS account_include, a.owner_type AS account_owner_type
                  FROM transactions t LEFT JOIN accounts a ON a.label = t.account_label
                  WHERE t.date BETWEEN ? AND ?"""
@@ -635,9 +633,7 @@ def _strip_issuer_prefix(label: str, issuer: str | None) -> str:
 
 
 def _schedule_matches_tx(sched: dict, tx: dict) -> bool:
-    haystack = " ".join(
-        str(tx.get(k) or "") for k in ("merchant", "account_label", "issuer", "category", "memo")
-    ).replace(" ", "")
+    haystack = " ".join(str(tx.get(k) or "") for k in ("merchant", "account_label", "issuer", "category", "memo")).replace(" ", "")
     issuer = (sched.get("issuer") or "").replace(" ", "")
     title = (sched.get("title") or "").replace(" ", "")
     if issuer:
