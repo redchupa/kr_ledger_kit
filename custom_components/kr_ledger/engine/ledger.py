@@ -75,6 +75,7 @@ DEFAULT_CATEGORIES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "OPENAI",
             "ANTHROPIC",
             "CLAUDE",
+            "카페24",  # web hosting, not a "카페"
         ),
     ),
     (
@@ -98,6 +99,8 @@ DEFAULT_CATEGORIES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "지하철",
         ),
     ),
+    # before 식비 / 마트·생활: "씨유약국" is a pharmacy, not the "씨유" convenience store
+    ("의료", ("병원", "의원", "약국", "치과", "한의원", "의료", "클리닉")),
     ("통신", ("LG U+", "LGU+", "통신요금", "SK텔레콤", "SKT", "KT", "알뜰폰")),
     (
         "식비",
@@ -156,7 +159,6 @@ DEFAULT_CATEGORIES: tuple[tuple[str, tuple[str, ...]], ...] = (
             "슈퍼",
         ),
     ),
-    ("의료", ("병원", "의원", "약국", "치과", "한의원", "의료", "클리닉")),
     ("주거·공과금", ("관리비", "전기", "도시가스", "수도", "한전", "아파트")),
     ("교육", ("학원", "교육", "서점", "교보문고", "YES24", "알라딘")),
     ("문화·여가", ("CGV", "메가박스", "롯데시네마", "영화", "공연", "티켓", "여행", "호텔", "숙박")),
@@ -212,6 +214,8 @@ def categorize(
 
 _CARD_BILL_RE = re.compile(r"(롯데|현대|KB|국민|하나|신한|삼성|BC|비씨|NH|농협|우리)\s*카드")
 _LOAN_PROCEEDS_RE = re.compile(r"대출\s*실행|대출금\s*입금")
+# Savings pockets inside the user's own bank account (카카오뱅크): moving money there is not spending.
+_OWN_POCKET_RE = re.compile(r"^(?:세이프박스|저금통)$")
 
 
 @dataclass(slots=True)
@@ -230,7 +234,7 @@ def classify(
     if tx.method is Method.BANK:
         if tx.direction is Direction.IN and tx.merchant and _LOAN_PROCEEDS_RE.search(tx.merchant):
             return Classification(Kind.TRANSFER, "대출")  # borrowed money is not income
-        if is_owner(tx.merchant, owners):
+        if is_owner(tx.merchant, owners) or (tx.merchant and _OWN_POCKET_RE.match(tx.merchant.strip())):
             return Classification(Kind.TRANSFER, "이체")
         if tx.merchant and _CARD_BILL_RE.search(tx.merchant):
             return Classification(Kind.TRANSFER, "카드대금")
