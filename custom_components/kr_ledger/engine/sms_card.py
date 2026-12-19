@@ -48,6 +48,9 @@ CURRENCIES = "KRW|USD|EUR|JPY|CNY|GBP|HKD|SGD|AUD|CAD|THB|VND|PHP|TWD|CHF|NZD|MY
 
 _AMOUNT_RE = re.compile(rf"(?:(?P<cur>{CURRENCIES})\s*(?P<famt>\d[\d,]*(?:\.\d+)?))|(?P<amt>\d[\d,]*)\s*원")
 _STATUS_RE = re.compile(r"승인|취소")
+# Bill notices mention "취소" in their fine print but are not approvals:
+# "[하나카드] 결제예정금액 안내 / 홍*동님, 12월 14일 결제하실 금액은 / 93,261원 ..."
+_BILL_NOTICE_RE = re.compile(r"결제예정금액|결제하실\s*금액|출금예정|결제대금")
 _CUMULATIVE_RE = re.compile(r"누적(?:이용금액)?\s*:?\s*([\d,]+)\s*원?")
 _TRAILING_RE = re.compile(r"(누적|잔여한도|잔여|사용가능|한도)\S*\s*:?\s*[\d,]+\s*원?.*$")
 _INSTALLMENT_RE = re.compile(r"일시불|할부\s*\d+\s*개월|\d+\s*개월")
@@ -76,7 +79,8 @@ def _card_label(line: str, issuer_kw_line: bool, single_line: bool) -> str:
         return line
     tokens = [t for t in line.split() if not _MASKED_TOKEN_RE.match(t)]
     label = " ".join(tokens)
-    label = re.sub(r"\s*(해외)?(승인|취소)\S*$", "", label).strip()
+    # "현대 MY BUSINESS 해외승인 취소": both status words go, not just the last one
+    label = re.sub(r"(?:\s*(?:해외)?(?:승인|취소)\S*)+$", "", label).strip()
     return label
 
 
@@ -85,7 +89,7 @@ def parse_card_sms(raw: RawNotification) -> ParsedTransaction | None:
     if not ls:
         return None
     joined = "\n".join(ls)
-    if not _STATUS_RE.search(joined):
+    if not _STATUS_RE.search(joined) or _BILL_NOTICE_RE.search(joined):
         return None
 
     card_idx = None

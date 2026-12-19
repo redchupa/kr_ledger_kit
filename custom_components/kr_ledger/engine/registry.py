@@ -25,16 +25,17 @@ _NOISE_MARKERS = ("(광고)", "알림 끄기는", "쿠폰", "이벤트", "혜택
 # Notices about money that has not moved (or moved in another notification):
 # "오늘 하나카드에서 319,938원 출금할 예정이에요", "요금납부 132,810원 출금 실패"
 _NO_MOVEMENT_RE = re.compile(
-    r"출금\s*실패|이체\s*실패|할\s*예정이에요|될\s*예정이에요|예정입니다|납부\s*예정|\d+\s*건의\s*\S*\s*자동이체가\s*있어요"
+    r"출금\s*실패|이체\s*실패|납부\s*실패|(?:출금|이체|납부)이?가?\s*안\s*됐어요|할\s*예정이에요|될\s*예정이에요|예정입니다|납부\s*예정|\d+\s*건의\s*\S*\s*자동이체가\s*있어요"
 )
 # Card companies confirming a bill payment or returning an overpayment. The money itself is
 # recorded from the bank side ("내 통장 → 현대카드"), so these would only count it twice:
 #   [현대카드] 홍*동님 11/13 1,629,213원이 입금되었습니다
 #   [롯데카드] 홍*동 회원님, 11/17 토스뱅크에서 2,670,115원 출금되었습니다.
+#   [롯데카드] 12월 결제대금 4,613,292원 중 3,844,662원 12/14 출금되었습니다.
 #   (하나카드 앱) 11월 13일 결제대금 319,938원이 출금되었습니다. / 345,278원이 선결제 되었습니다.
 #   (KB Pay) 카드대금 165,001원 결제완료(오픈뱅킹) / (롯데카드 앱) 초과 납부한 금액을 환불받았어요
 _CARD_BILL_NOTICE_RE = re.compile(
-    r"원이?\s*입금되었습니다|원이?\s*출금되었습니다|선결제\s*되었습니다"
+    r"원이?\s*입금되었습니다|원이?\s*(?:\d{1,2}/\d{1,2}\s*)?출금되었습니다|선결제\s*되었습니다"
     r"|카드대금\s*[\d,]+\s*원\s*결제\s*완료|초과\s*납부|돌려받았어요|환불받았어요"
 )
 

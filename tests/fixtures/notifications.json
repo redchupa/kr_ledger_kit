@@ -1047,5 +1047,186 @@
       "amount": "117375",
       "due_date": "2026-12-01"
     }
+  },
+  {
+    "id": "toss_card_bill_payee_sentence",
+    "package": "viva.republica.toss",
+    "title": "요금납부 출금",
+    "body": "토스뱅크 통장에서 현대카드로 325,057원이 출금됐어요.",
+    "post_time": "2026-12-14T19:31:16+09:00",
+    "expect": {
+      "status": "transaction",
+      "parser": "app.toss",
+      "direction": "out",
+      "amount": "325057",
+      "merchant": "현대카드",
+      "account_label": "토스뱅크 내 토스뱅크 통장",
+      "issuer": "토스뱅크",
+      "kind": "transfer",
+      "category": "카드대금"
+    }
+  },
+  {
+    "id": "toss_card_bill_payee_sentence_kb",
+    "package": "viva.republica.toss",
+    "title": "요금납부 출금",
+    "body": "토스뱅크 통장에서 KB국민카드로 1,081,480원이 출금됐어요.",
+    "post_time": "2026-12-14T19:31:16+09:00",
+    "expect": {
+      "status": "transaction",
+      "parser": "app.toss",
+      "amount": "1081480",
+      "merchant": "KB국민카드",
+      "kind": "transfer",
+      "category": "카드대금"
+    }
+  },
+  {
+    "id": "toss_loan_payee_sentence",
+    "package": "viva.republica.toss",
+    "title": "요금납부 출금",
+    "body": "토스뱅크 통장에서 롯데캐피탈로 117,375원이 출금됐어요.",
+    "post_time": "2026-12-01T19:16:52+09:00",
+    "expect": {
+      "status": "transaction",
+      "parser": "app.toss",
+      "direction": "out",
+      "amount": "117375",
+      "merchant": "롯데캐피탈",
+      "account_label": "토스뱅크 내 토스뱅크 통장",
+      "kind": "expense",
+      "category": "대출상환"
+    }
+  },
+  {
+    "id": "toss_bill_failed_in_body",
+    "package": "viva.republica.toss",
+    "title": "요금납부 실패",
+    "body": "768,630원 출금이 안 됐어요. 잔액이 부족하여 일부 금액만 롯데카드에 납부 되었어요.",
+    "post_time": "2026-12-14T20:21:05+09:00",
+    "expect": {
+      "status": "ignored"
+    }
+  },
+  {
+    "id": "toss_withdrawal_failed_body_only",
+    "package": "viva.republica.toss",
+    "title": "요금납부 출금",
+    "body": "토스뱅크 통장에서 롯데카드로 768,630원 출금이 안 됐어요.",
+    "post_time": "2026-12-14T20:21:05+09:00",
+    "expect": {
+      "status": "ignored"
+    }
+  },
+  {
+    "id": "sms_lotte_bill_partly_paid_notice",
+    "package": "com.samsung.android.messaging",
+    "title": "롯데카드결재내역",
+    "body": "[Web발신]\n[롯데카드] 12월 결제대금 4,613,292원 중 3,844,662원 12/14 출금되었습니다.",
+    "post_time": "2026-12-15T10:47:05+09:00",
+    "expect": {
+      "status": "ignored"
+    }
+  },
+  {
+    "id": "sms_hanacard_bill_due_sentence",
+    "package": "com.samsung.android.messaging",
+    "title": "1800-1111",
+    "body": "[Web발신]\n[하나카드] 결제예정금액 안내\n홍*동님, 12월 14일 결제하실 금액은\n93,261원입니다.\n결제일 전 선결제·이용 취소 내역은 앱에서 확인하세요.",
+    "post_time": "2026-12-08T10:05:00+09:00",
+    "expect": {
+      "status": "schedule",
+      "parser": "schedule.card_bill",
+      "issuer": "하나카드",
+      "amount": "93261",
+      "due_date": "2026-12-14"
+    }
+  },
+  {
+    "id": "sms_card_bill_notice_is_not_an_approval",
+    "package": "com.samsung.android.messaging",
+    "title": "1800-1111",
+    "body": "[Web발신]\n[하나카드] 결제예정금액 안내\n홍*동님, 이번 달 결제하실 금액은\n93,261원입니다.\n이용 취소 내역은 앱에서 확인하세요.",
+    "post_time": "2026-12-08T10:05:00+09:00",
+    "expect": {
+      "status": "unparsed"
+    }
+  },
+  {
+    "id": "kakaobank_group_account_to_safebox",
+    "package": "com.kakaobank.channel",
+    "title": "모임통장 출금 91,433원",
+    "body": "모임통장(0000) → 세이프박스",
+    "post_time": "2026-12-19T10:30:03+09:00",
+    "expect": {
+      "status": "transaction",
+      "parser": "app.kakaobank",
+      "direction": "out",
+      "amount": "91433",
+      "merchant": "세이프박스",
+      "account_label": "카카오뱅크 모임통장(0000)",
+      "kind": "transfer",
+      "category": "이체"
+    }
+  },
+  {
+    "id": "kakao_alimtalk_lotte_capital_due_today",
+    "package": "com.kakao.talk",
+    "title": "롯데캐피탈",
+    "body": "[롯데Cap 결제일안내]\n\n홍*동님 오늘은 12월 1일(화) 결제일 입니다.\n\n■상품명 : 직장인 엘론\n■대출번호 : 000000000000\n■금액 : 117,375원\n■자동이체은행 : 토스뱅크",
+    "post_time": "2026-12-01T11:31:50+09:00",
+    "expect": {
+      "status": "schedule",
+      "parser": "schedule.loan",
+      "issuer": "롯데캐피탈",
+      "title": "직장인 엘론 납입",
+      "amount": "117375",
+      "due_date": "2026-12-01"
+    }
+  },
+  {
+    "id": "hyundai_sms_overseas_cancel_label",
+    "package": "com.samsung.android.messaging",
+    "title": "1577-6200",
+    "body": "[Web발신]\n현대 MY BUSINESS 해외승인 취소\n홍*동\nUSD 1.00\n12/17 22:59\nALIBABACLOUD",
+    "post_time": "2026-12-17T22:59:21+09:00",
+    "expect": {
+      "status": "transaction",
+      "parser": "sms.card",
+      "currency": "USD",
+      "amount": "1.00",
+      "merchant": "ALIBABACLOUD",
+      "account_label": "현대 MY BUSINESS",
+      "is_cancel": true,
+      "kind": "refund"
+    }
+  },
+  {
+    "id": "kakaobank_hosting_is_not_a_cafe",
+    "package": "com.kakaobank.channel",
+    "title": "출금 90,612원",
+    "body": "개인사업자통장(0000) → 카페24 주식회사\n잔액 505,053원",
+    "post_time": "2026-12-17T09:41:50+09:00",
+    "expect": {
+      "status": "transaction",
+      "parser": "app.kakaobank",
+      "merchant": "카페24 주식회사",
+      "kind": "expense",
+      "category": "구독"
+    }
+  },
+  {
+    "id": "hana_sms_pharmacy_named_like_a_store",
+    "package": "com.samsung.android.messaging",
+    "title": "1800-1111",
+    "body": "[Web발신]\n하나0*0*승인 홍*동 4,200원 일시불 12/14 12:27 씨유약국 누적204,461원",
+    "post_time": "2026-12-14T12:27:20+09:00",
+    "expect": {
+      "status": "transaction",
+      "parser": "sms.card",
+      "merchant": "씨유약국",
+      "kind": "expense",
+      "category": "의료"
+    }
   }
 ]

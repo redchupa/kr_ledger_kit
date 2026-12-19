@@ -28,7 +28,8 @@ def _balance(body: str) -> int | None:
 
 
 # ---------------------------------------------------------------- 카카오뱅크
-_KAKAO_TITLE_RE = re.compile(r"^(입금|출금)(취소)?\s*([\d,]+)\s*원$")
+# "출금 200,000원" / "모임통장 출금 91,433원" (the account kind can lead the title)
+_KAKAO_TITLE_RE = re.compile(r"^(?:\S+\s+)?(입금|출금)(취소)?\s*([\d,]+)\s*원$")
 # title "오늘은 정기이자 받는 날!" / body "입출금통장(0000)에 147원이 입금되었어요."
 _KAKAO_SENTENCE_RE = re.compile(r"^(.+?)(?:에|에서)\s*([\d,]+)\s*원이\s*(입금|출금)되었어요")
 
@@ -90,6 +91,10 @@ _TOSS_INTEREST_RE = re.compile(r"(\S+)의\s*이자\s*([\d,]+)\s*원을?\s*냈어
 _TOSS_TITLE2_RE = re.compile(r"^(입금|출금|결제|송금)\s*([\d,]+)\s*원")
 # title "요금납부 출금" / body "내 토스뱅크 통장에서 32,800원이 출금됐어요. 롯데카드자동이체"
 _TOSS_SENTENCE_RE = re.compile(r"^(.+?)(?:에서|으로|로)\s*([\d,]+)\s*원이\s*(출금|입금)됐어요\.?\s*(.*)$")
+# body "토스뱅크 통장에서 현대카드로 325,057원이 출금됐어요." (the payee sits between account and amount)
+_TOSS_PAYEE_RE = re.compile(r"^(.+?)에서\s*(.+?)(?:으로|로)\s*([\d,]+)\s*원이\s*출금됐어요\.?\s*(.*)$")
+# body "768,630원 출금이 안 됐어요. 잔액이 부족하여 ..." under the title "요금납부 실패"
+_TOSS_FAILED_RE = re.compile(r"(?:출금|이체|납부|결제)이?가?\s*안\s*됐어요|실패했어요")
 
 
 def parse_toss(raw: RawNotification) -> ParsedTransaction | None:
@@ -97,6 +102,8 @@ def parse_toss(raw: RawNotification) -> ParsedTransaction | None:
     if "실패" in title:
         return None  # "요금납부 132,810원 출금 실패": nothing moved
     body = clean(raw.body)
+    if _TOSS_FAILED_RE.search(body):
+        return None
     # Newer Toss notifications carry no sub text; the account line still names the bank.
     sub = raw.clean_sub_text or ("토스뱅크" if "토스뱅크" in body else "토스")
     if im := _TOSS_INTEREST_RE.search(body):
@@ -113,7 +120,24 @@ def parse_toss(raw: RawNotification) -> ParsedTransaction | None:
             merchant=f"{im.group(1)} 이자",
             account_label=f"{bank} {im.group(1)}",
         )
-    if (sm := _TOSS_SENTENCE_RE.match(body.splitlines()[0] if body else "")) and not _TOSS_TITLE_RE.match(title):
+    first_line = body.splitlines()[0] if body else ""
+    if (pm := _TOSS_PAYEE_RE.match(first_line)) and not _TOSS_TITLE_RE.match(title):
+        account = pm.group(1).strip()
+        if not account.startswith("내 "):
+            account = f"내 {account}"  # same account the older wording calls "내 토스뱅크 통장"
+        bank = raw.clean_sub_text or ("토스뱅크" if "토스뱅크" in account else "토스")
+        return ParsedTransaction(
+            direction=Direction.OUT,
+            amount=parse_decimal(pm.group(3)),  # type: ignore[arg-type]
+            occurred_at=raw.post_time,
+            method=Method.BANK,
+            source_kind=SourceKind.BANK_APP,
+            parser="app.toss",
+            issuer=bank,
+            merchant=pm.group(2).strip(),
+            account_label=f"{bank} {account}",
+        )
+    if (sm := _TOSS_SENTENCE_RE.match(first_line)) and not _TOSS_TITLE_RE.match(title):
         out = sm.group(3) == "출금"
         # the memo can start with the billed phone number ("01012345678SKT"): keep the name only
         memo = re.sub(r"^\d{6,}", "", sm.group(4)).strip() or None
